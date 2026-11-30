@@ -1,7 +1,10 @@
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Sluice.Gateway.Proxy;
+using Sluice.Gateway.Resilience;
 using Sluice.RateLimiting;
 using StackExchange.Redis;
+using Yarp.ReverseProxy.Forwarder;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -35,6 +38,15 @@ builder.Services.AddTenantRateLimiting();
 // ---- Reverse proxy: routes and clusters from "ReverseProxy" ----
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+
+// ---- Backend resilience: Polly circuit breaker + timeout per destination ----
+builder.Services.AddOptions<BackendResilienceOptions>()
+    .Bind(builder.Configuration.GetSection(BackendResilienceOptions.SectionName))
+    .Validate(o => o.Timeout > TimeSpan.Zero && o.BreakDuration > TimeSpan.Zero, "BackendResilience durations must be positive.")
+    .Validate(o => o.FailureRatio is > 0 and <= 1, "BackendResilience:FailureRatio must be in (0, 1].")
+    .ValidateOnStart();
+builder.Services.AddSingleton<BackendResiliencePipelines>();
+builder.Services.Replace(ServiceDescriptor.Singleton<IForwarderHttpClientFactory, ResilientForwarderHttpClientFactory>());
 
 var app = builder.Build();
 
