@@ -4,6 +4,13 @@
 
 [![CI](https://github.com/alamdilshad87/sluice-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/alamdilshad87/sluice-gateway/actions/workflows/ci.yml)
 
+**Live demo:** [sluice-gateway.onrender.com/dashboard](https://sluice-gateway.onrender.com/dashboard)
+(free hosting: the first load after a quiet period takes up to a minute while it wakes). Send traffic with:
+
+```bash
+curl -i -H "X-Api-Key: free-key-123" https://sluice-gateway.onrender.com/reports/daily   # 10/min, then 429
+```
+
 Sluice is a reverse-proxy API gateway in **.NET 10 + YARP** that enforces **per-tenant rate limits across
 many gateway instances**, using **atomic Redis Lua scripts**. It keeps working when Redis does not:
 it falls back to local limiting, or fails open or closed, as configured. Backends are protected
@@ -294,6 +301,8 @@ Every setting can be overridden with environment variables (`Section__Key`). Exa
   break duration (Polly 8.4 doesn't expose the time remaining).
 
 ## Deployment
+
+**Live:** <https://sluice-gateway.onrender.com> (dashboard at `/dashboard`, health at `/health`).
 
 Sluice deploys for free to **Render** (one gateway and the demo backend) with **Upstash Redis**
 holding the shared rate-limit state. The [`render.yaml`](render.yaml) Blueprint sets everything up

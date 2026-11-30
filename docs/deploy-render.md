@@ -28,12 +28,21 @@ demonstrated locally with `docker compose` and proven by the test suite. See the
      Render's **Oregon** region, so pick **us-west-2 (Oregon)**. If you change one, change both.
      Keeping them close keeps each rate-limit check to a few milliseconds.
    - Leave **TLS** enabled.
-3. Open the database and find **Connect** / **Endpoint**. Copy the URL that starts with
-   **`rediss://`** (two s's, meaning TLS). It looks like:
+3. Build the connection URL. It must start with **`rediss://`** (two s's, meaning TLS):
    ```
-   rediss://default:AbC123...@your-db-12345.upstash.io:6379
+   rediss://default:YOUR_PASSWORD@your-db-12345.upstash.io:6379
    ```
-   Treat it as a password: don't commit it or paste it anywhere public.
+   - The **host** is the database's **Endpoint**, and the **password** is its **Token** (use the
+     copy icon, because the page shows it masked as `••••`).
+
+   > ⚠️ **The common trap:** Upstash's page shows `redis-cli --tls -u redis://default:...`. That
+   > URL starts with **`redis://`** (one s), because `redis-cli` gets its encryption from the separate
+   > `--tls` flag. Sluice has no such flag, so you must write **`rediss://`**. With `redis://` the
+   > connection is unencrypted, Upstash rejects it, and `/health` reports "Redis unreachable". The
+   > gateway keeps working on its in-memory fallback, so nothing else looks wrong.
+
+   Treat the URL as a password: don't commit it, and don't paste it anywhere public. If it leaks,
+   use **Reset Password** in the database's settings and update Render.
 
 ## 2. Create the services on Render
 
@@ -121,7 +130,8 @@ RateLimiting__Tenants__2__ApiKey = <new key for initech-enterprise>
 
 | Symptom | Fix |
 |---|---|
-| `/health` shows `rate-limit-store: Degraded`, "Redis unreachable" | Check `ConnectionStrings__Redis`: it must be the `rediss://` URL, including the password |
+| `/health` shows `rate-limit-store: Degraded`, "Redis unreachable" | Check `ConnectionStrings__Redis`. It must start with `rediss://` (not `redis://`, not the `https://` REST URL) and include the real password, not `****` |
+| First request after a quiet period is slow (~30–60 s) | Expected: both free services are waking. Safe requests are retried while the backend starts, so it shows as a delay rather than an error |
 | `/health` shows `backends: Degraded` or requests return 503 | The backend is waking up; retry after a minute. If it persists, check the backend address (step 2) |
 | Build fails on Render | Open the deploy logs. Both Dockerfiles build from the repository root (`dockerContext: .`) |
 | Dashboard says "offline, retrying" | Usually a cold start; reload after the gateway is up |
