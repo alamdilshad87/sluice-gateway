@@ -1,6 +1,61 @@
+using Microsoft.Extensions.Options;
+using Sluice.Gateway.Proxy;
+using Sluice.RateLimiting;
+using StackExchange.Redis;
+
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddProblemDetails();
+
+// ---- Rate limiting: options from "RateLimiting", store chosen by RateLimiting:Store ----
+builder.Services.AddOptions<RateLimitingOptions>()
+    .Bind(builder.Configuration.GetSection(RateLimitingOptions.SectionName))
+    .Validate(o => o.Plans.Count > 0, "RateLimiting:Plans must define at least one plan.")
+    .Validate(o => o.Plans.Values.All(p => p.Limit > 0 && p.Window > TimeSpan.Zero),
+        "Every plan needs a positive Limit and Window.")
+    .Validate(o => o.Resilience.OperationTimeout > TimeSpan.Zero && o.Resilience.RetryInterval > TimeSpan.Zero,
+        "RateLimiting:Resilience timeouts must be positive.")
+    .Validate(o => o.Resilience.FallbackLimitFactor is > 0 and <= 1,
+        "RateLimiting:Resilience:FallbackLimitFactor must be in (0, 1].")
+    .ValidateOnStart();
+
+// Only resolved when RateLimiting:Store is Redis.
+builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+{
+    var connection = builder.Configuration.GetConnectionString("Redis")
+        ?? throw new InvalidOperationException("RateLimiting:Store is Redis but ConnectionStrings:Redis is not set.");
+    var config = ConfigurationOptions.Parse(connection);
+    config.AbortOnConnectFail = false; // keep retrying in the background instead of crashing on startup
+    config.ConnectTimeout = 2000;
+    config.AsyncTimeout = 1000;        // the store applies its own, shorter timeout on top
+    return ConnectionMultiplexer.Connect(config);
+});
+builder.Services.AddTenantRateLimiting();
+
+// ---- Reverse proxy: routes and clusters from "ReverseProxy" ----
+builder.Services.AddReverseProxy()
+    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+
 var app = builder.Build();
 
-app.MapGet("/", () => "Hello World!");
+// Connect to Redis at startup rather than on the first request.
+if (app.Services.GetRequiredService<IOptions<RateLimitingOptions>>().Value.Store == StoreKind.Redis)
+    app.Services.GetRequiredService<IConnectionMultiplexer>();
+
+app.MapGet("/", () => Results.Text(
+    "Sluice rate-limiting gateway. Proxied routes require an X-Api-Key header.", "text/plain"));
+
+app.MapReverseProxy(proxy =>
+{
+    // Reject over-limit traffic before spending anything on load balancing or the backend.
+    proxy.UseMiddleware<RateLimitMiddleware>();
+    // A custom pipeline replaces YARP's defaults, so add them back explicitly.
+    proxy.UseSessionAffinity();
+    proxy.UseLoadBalancing();
+    proxy.UsePassiveHealthChecks();
+});
 
 app.Run();
+
+/// <summary>Exposed for WebApplicationFactory in integration tests.</summary>
+public partial class Program;
