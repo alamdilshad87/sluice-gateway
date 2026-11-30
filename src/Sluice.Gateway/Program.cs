@@ -1,5 +1,8 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
+using Sluice.Gateway.Health;
 using Sluice.Gateway.Proxy;
 using Sluice.Gateway.Resilience;
 using Sluice.RateLimiting;
@@ -48,6 +51,12 @@ builder.Services.AddOptions<BackendResilienceOptions>()
 builder.Services.AddSingleton<BackendResiliencePipelines>();
 builder.Services.Replace(ServiceDescriptor.Singleton<IForwarderHttpClientFactory, ResilientForwarderHttpClientFactory>());
 
+// ---- Health ----
+builder.Services.AddHealthChecks()
+    .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live"])
+    .AddCheck<RateLimitStoreHealthCheck>("rate-limit-store", tags: ["ready"])
+    .AddCheck<BackendsHealthCheck>("backends", tags: ["ready"]);
+
 var app = builder.Build();
 
 // Connect to Redis at startup rather than on the first request.
@@ -55,7 +64,17 @@ if (app.Services.GetRequiredService<IOptions<RateLimitingOptions>>().Value.Store
     app.Services.GetRequiredService<IConnectionMultiplexer>();
 
 app.MapGet("/", () => Results.Text(
-    "Sluice rate-limiting gateway. Proxied routes require an X-Api-Key header.", "text/plain"));
+    "Sluice rate-limiting gateway. Proxied routes require an X-Api-Key header.\n" +
+    "Health: /health, /health/live", "text/plain"));
+
+// /health: everything, as JSON (Healthy/Degraded = 200, Unhealthy = 503).
+app.MapHealthChecks("/health", new HealthCheckOptions { ResponseWriter = HealthResponseWriter.WriteAsync });
+// /health/live: process is up (for container restarts); never depends on Redis or backends.
+app.MapHealthChecks("/health/live", new HealthCheckOptions
+{
+    Predicate = c => c.Tags.Contains("live"),
+    ResponseWriter = HealthResponseWriter.WriteAsync,
+});
 
 app.MapReverseProxy(proxy =>
 {
