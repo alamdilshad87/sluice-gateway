@@ -12,6 +12,7 @@ using Sluice.Gateway.Proxy;
 using Sluice.Gateway.Resilience;
 using Sluice.Gateway.Telemetry;
 using Sluice.RateLimiting;
+using Sluice.RateLimiting.Stores;
 using StackExchange.Redis;
 using Yarp.ReverseProxy.Forwarder;
 
@@ -36,7 +37,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
 {
     var connection = builder.Configuration.GetConnectionString("Redis")
         ?? throw new InvalidOperationException("RateLimiting:Store is Redis but ConnectionStrings:Redis is not set.");
-    var config = ConfigurationOptions.Parse(connection);
+    var config = RedisConnectionString.Parse(connection); // also accepts redis:// and rediss:// URLs
     config.AbortOnConnectFail = false; // keep retrying in the background instead of crashing on startup
     config.ConnectTimeout = 2000;
     config.AsyncTimeout = 1000;        // the store applies its own, shorter timeout on top

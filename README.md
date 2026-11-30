@@ -34,7 +34,7 @@ with **Polly circuit breakers**, everything is measured with **OpenTelemetry**, 
 | **Health** | `/health` (JSON, Redis + backends), `/health/live` (liveness) |
 | **Metrics** | OpenTelemetry: requests by tenant/route/outcome, latency histograms per tenant, store latency → Prometheus `/metrics` or OTLP |
 | **Dashboard** | `/dashboard`: live req/s, allowed vs rejected chart, p50/p95/p99, top tenants (SignalR push every second) |
-| **Proof** | 92 tests incl. real Redis via Testcontainers and 3 gateway instances sharing it; k6 load test; GitHub Actions CI |
+| **Proof** | 98 tests incl. real Redis via Testcontainers and 3 gateway instances sharing it; k6 load test; GitHub Actions CI |
 
 ## Architecture
 
