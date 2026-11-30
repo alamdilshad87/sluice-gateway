@@ -1,0 +1,67 @@
+# Render Blueprint: one Sluice gateway + the demo backend on Render's free plan,
+# with the rate-limit state in an Upstash Redis database (free tier).
+#
+# Setup: Render dashboard → New → Blueprint → pick this repository.
+# Render asks for ConnectionStrings__Redis: paste the Upstash "rediss://..." URL.
+# Full guide: docs/deploy-render.md
+#
+# Free services sleep after ~15 minutes without traffic; the first request afterwards takes
+# roughly a minute while they start. Never run load tests against these services.
+
+services:
+  - type: web
+    name: sluice-demo-backend
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./samples/DemoBackend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: InstanceName
+        value: render-backend
+
+  - type: web
+    name: sluice-gateway
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./src/Sluice.Gateway/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health/live
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+
+      # Rate limiting against Upstash Redis. The URL is entered in the dashboard, never committed.
+      - key: RateLimiting__Store
+        value: Redis
+      - key: ConnectionStrings__Redis
+        sync: false
+      - key: RateLimiting__RedisKeyPrefix
+        value: sluice-render
+      - key: RateLimiting__Resilience__FailureMode
+        value: FallbackToLocal
+
+      - key: Telemetry__InstanceName
+        value: render-gateway
+      # Public deployment: keep the dashboard, hide raw Prometheus metrics.
+      - key: Telemetry__PrometheusEnabled
+        value: "false"
+
+      # The demo backend is a separate free service with its own public URL. If Render gives it a
+      # different hostname (it adds a suffix when the name is taken), update this value.
+      - key: ReverseProxy__Clusters__demo__Destinations__demo-1__Address
+        value: https://sluice-demo-backend.onrender.com/
+      # A sleeping backend takes up to about a minute to wake. Wait for it instead of
+      # answering 504 or marking it unhealthy.
+      - key: BackendResilience__Timeout
+        value: "00:01:30"
+      - key: ReverseProxy__Clusters__demo__HealthCheck__Active__Timeout
+        value: "00:01:30"

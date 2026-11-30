@@ -290,5 +290,13 @@ Every setting can be overridden with environment variables (`Section__Key`). Exa
 
 ## Deployment
 
-See the deploy guide (Phase 5): Oracle Cloud Always Free with docker-compose and Caddy HTTPS, or
-Render with Upstash Redis.
+Sluice deploys for free to **Render** (one gateway and the demo backend) with **Upstash Redis**
+holding the shared rate-limit state. The [`render.yaml`](render.yaml) Blueprint sets everything up
+from this repository. You only paste the Upstash `rediss://` URL when Render asks for it. Step by
+step: **[docs/deploy-render.md](docs/deploy-render.md)**.
+
+The hosted demo is a single instance. The multi-instance behaviour runs locally with
+`docker compose`, and the test suite and the benchmark above prove it.
+
+> Free services sleep when idle, so the first request after a while takes about a minute.
+> Load tests are never run against the hosted demo.
