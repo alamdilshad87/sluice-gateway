@@ -1,0 +1,10 @@
+# Scrapes each gateway instance directly (not through the load balancer), so every
+# instance's series is kept separately. Started only with: docker compose --profile monitoring up
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["gateway-1:8080", "gateway-2:8080", "gateway-3:8080"]

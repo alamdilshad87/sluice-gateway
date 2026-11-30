@@ -1,0 +1,109 @@
+name: sluice
+
+# Local distributed setup: 3 gateways sharing one Redis, behind an nginx round-robin load balancer,
+# proxying to 2 demo backends.
+#
+#   docker compose up --build -d                        # start everything
+#   open http://localhost:8080/dashboard                # live dashboard (one instance per page load)
+#   docker compose --profile loadtest run --rm k6       # load test (results in loadtest/results/)
+#   docker compose --profile monitoring up -d           # + Prometheus on http://localhost:9090
+#   docker compose down
+#
+# Every setting is an environment variable (ASP.NET Core maps A__B to config key A:B).
+
+x-gateway: &gateway
+  image: sluice-gateway:local
+  build:
+    context: .
+    dockerfile: src/Sluice.Gateway/Dockerfile
+  restart: unless-stopped
+  depends_on:
+    redis:
+      condition: service_healthy
+    backend-1:
+      condition: service_started
+    backend-2:
+      condition: service_started
+  environment: &gateway-env
+    ASPNETCORE_ENVIRONMENT: Production
+    RateLimiting__Store: Redis
+    ConnectionStrings__Redis: redis:6379
+    RateLimiting__Resilience__FailureMode: FallbackToLocal
+    # 3 instances: while Redis is down each one allows a third, keeping the total roughly right.
+    RateLimiting__Resilience__FallbackLimitFactor: "0.34"
+    ReverseProxy__Clusters__demo__Destinations__demo-1__Address: http://backend-1:8080/
+    ReverseProxy__Clusters__demo__Destinations__demo-2__Address: http://backend-2:8080/
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-ttl"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  backend-1: &backend
+    image: sluice-demo-backend:local
+    build:
+      context: .
+      dockerfile: samples/DemoBackend/Dockerfile
+    restart: unless-stopped
+    environment:
+      InstanceName: backend-1
+
+  backend-2:
+    <<: *backend
+    environment:
+      InstanceName: backend-2
+
+  gateway-1:
+    <<: *gateway
+    ports: ["5001:8080"]
+    environment:
+      <<: *gateway-env
+      Telemetry__InstanceName: gateway-1
+
+  gateway-2:
+    <<: *gateway
+    ports: ["5002:8080"]
+    environment:
+      <<: *gateway-env
+      Telemetry__InstanceName: gateway-2
+
+  gateway-3:
+    <<: *gateway
+    ports: ["5003:8080"]
+    environment:
+      <<: *gateway-env
+      Telemetry__InstanceName: gateway-3
+
+  lb:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on: [gateway-1, gateway-2, gateway-3]
+    ports: ["8080:8080"]
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+  k6:
+    image: grafana/k6:0.54.0
+    profiles: ["loadtest"]
+    depends_on: [lb]
+    user: root # so it can write loadtest/results on Linux hosts where the bind mount is owned by another uid
+    environment:
+      BASE_URL: http://lb:8080
+      DURATION: ${DURATION:-60s}
+    volumes:
+      - ./loadtest:/scripts
+    working_dir: /scripts
+    command: ["run", "/scripts/gateway-load.js"]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["monitoring"]
+    ports: ["9090:9090"]
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
