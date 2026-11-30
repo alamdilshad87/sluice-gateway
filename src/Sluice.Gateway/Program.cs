@@ -54,6 +54,9 @@ builder.Services.AddOptions<BackendResilienceOptions>()
     .Bind(builder.Configuration.GetSection(BackendResilienceOptions.SectionName))
     .Validate(o => o.Timeout > TimeSpan.Zero && o.BreakDuration > TimeSpan.Zero, "BackendResilience durations must be positive.")
     .Validate(o => o.FailureRatio is > 0 and <= 1, "BackendResilience:FailureRatio must be in (0, 1].")
+    .Validate(o => o.RetryAttempts is >= 0 and <= 10, "BackendResilience:RetryAttempts must be between 0 and 10.")
+    .Validate(o => o.RetryAttempts == 0 || (o.RetryBaseDelay > TimeSpan.Zero && o.RetryMaxDelay >= o.RetryBaseDelay),
+        "BackendResilience retry delays must be positive, with RetryMaxDelay >= RetryBaseDelay.")
     .ValidateOnStart();
 builder.Services.AddSingleton<BackendResiliencePipelines>();
 builder.Services.Replace(ServiceDescriptor.Singleton<IForwarderHttpClientFactory, ResilientForwarderHttpClientFactory>());

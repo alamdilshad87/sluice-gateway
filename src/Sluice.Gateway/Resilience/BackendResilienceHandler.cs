@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using Polly;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
 
@@ -10,7 +11,8 @@ namespace Sluice.Gateway.Resilience;
 /// Sits between YARP and the socket handler. Runs each backend call through the destination's
 /// pipeline and turns Polly's exceptions into proper HTTP answers:
 /// open circuit → 503 + Retry-After (fail fast), timeout → 504.
-/// No retries: proxied requests may be non-idempotent and their bodies are streamed, not buffered.
+/// Retries are off by default. When enabled they apply only to safe requests (GET/HEAD/OPTIONS
+/// without a body): other requests may not be idempotent, and their bodies are streamed, not buffered.
 /// </summary>
 public sealed class BackendResilienceHandler : DelegatingHandler
 {
@@ -21,12 +23,14 @@ public sealed class BackendResilienceHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var pipeline = _pipelines.For(request.RequestUri!);
+        var context = ResilienceContextPool.Shared.Get(cancellationToken);
+        context.Properties.Set(BackendResiliencePipelines.RetryAllowed, IsSafeToRetry(request));
         try
         {
             return await pipeline.ExecuteAsync(
-                static (state, ct) => new ValueTask<HttpResponseMessage>(state.Handler.SendInnerAsync(state.Request, ct)),
-                (Handler: this, Request: request),
-                cancellationToken).ConfigureAwait(false);
+                static (ctx, state) => new ValueTask<HttpResponseMessage>(state.Handler.SendInnerAsync(state.Request, ctx.CancellationToken)),
+                context,
+                (Handler: this, Request: request)).ConfigureAwait(false);
         }
         catch (BrokenCircuitException)
         {
@@ -37,7 +41,16 @@ public sealed class BackendResilienceHandler : DelegatingHandler
         {
             return Problem(request, HttpStatusCode.GatewayTimeout, "Backend timed out", retryAfter: null);
         }
+        finally
+        {
+            ResilienceContextPool.Shared.Return(context);
+        }
     }
+
+    /// <summary>Safe (RFC 9110) methods without a body: sending them twice has no extra effect.</summary>
+    internal static bool IsSafeToRetry(HttpRequestMessage request) =>
+        request.Content is null
+        && (request.Method == HttpMethod.Get || request.Method == HttpMethod.Head || request.Method == HttpMethod.Options);
 
     private Task<HttpResponseMessage> SendInnerAsync(HttpRequestMessage request, CancellationToken ct) =>
         base.SendAsync(request, ct);

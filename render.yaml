@@ -65,3 +65,11 @@ services:
         value: "00:01:30"
       - key: ReverseProxy__Clusters__demo__HealthCheck__Active__Timeout
         value: "00:01:30"
+      # While the backend wakes, Render answers 502/503 at once. Retry safe requests (GET/HEAD)
+      # for ~30 s (1, 2, 4, 8, 8, 8 s with jitter) so the first visitor sees a slow page, not an error.
+      - key: BackendResilience__RetryAttempts
+        value: "6"
+      - key: BackendResilience__RetryBaseDelay
+        value: "00:00:01"
+      - key: BackendResilience__RetryMaxDelay
+        value: "00:00:08"

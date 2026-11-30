@@ -20,4 +20,16 @@ public sealed class BackendResilienceOptions
 
     /// <summary>How long the circuit stays open (requests fail fast with 503) before a trial call.</summary>
     public TimeSpan BreakDuration { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Retries for safe requests (GET/HEAD/OPTIONS without a body) when a backend answers 502/503/504,
+    /// is unreachable, or its circuit is open. 0 (default) disables retries. Useful where backends
+    /// sleep and wake on demand, such as free hosting tiers.
+    /// </summary>
+    public int RetryAttempts { get; set; }
+
+    /// <summary>First retry delay; doubles each attempt (with jitter) up to <see cref="RetryMaxDelay"/>.</summary>
+    public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    public TimeSpan RetryMaxDelay { get; set; } = TimeSpan.FromSeconds(8);
 }

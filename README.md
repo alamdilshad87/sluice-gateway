@@ -34,7 +34,7 @@ with **Polly circuit breakers**, everything is measured with **OpenTelemetry**, 
 | **Health** | `/health` (JSON, Redis + backends), `/health/live` (liveness) |
 | **Metrics** | OpenTelemetry: requests by tenant/route/outcome, latency histograms per tenant, store latency → Prometheus `/metrics` or OTLP |
 | **Dashboard** | `/dashboard`: live req/s, allowed vs rejected chart, p50/p95/p99, top tenants (SignalR push every second) |
-| **Proof** | 98 tests incl. real Redis via Testcontainers and 3 gateway instances sharing it; k6 load test; GitHub Actions CI |
+| **Proof** | 114 tests incl. real Redis via Testcontainers and 3 gateway instances sharing it; k6 load test; GitHub Actions CI |
 
 ## Architecture
 
@@ -169,9 +169,13 @@ gateways whose clocks are 3 s apart shows that skew can't cause negative tokens 
 | Backend returns 5xx / times out repeatedly | Circuit for **that destination** opens: `503` + `Retry-After` immediately, trial call after 15 s |
 | Backend slower than 10 s | `504 Gateway Timeout` |
 | Backend instance dies | YARP active (`/health` every 10 s) and passive health checks take it out of rotation |
+| Backend waking up (502/503/504), *retries enabled* | Safe requests are retried with exponential backoff, waiting out an open circuit, so a slow start shows as latency instead of an error |
 
-There are no automatic retries to backends. Proxied requests may not be idempotent, and their bodies
-are streamed, not buffered.
+**Retries are off by default.** When enabled (`BackendResilience__RetryAttempts`), they apply only to
+**safe requests**: `GET`, `HEAD` and `OPTIONS` without a body. A `POST` is never sent twice, because
+it may not be idempotent and its body is streamed, not buffered. Timeouts and application errors
+(`500`) are not retried either. The hosted demo turns retries on, because free-tier backends sleep
+and answer 502/503 while they start.
 
 ## Observability
 
@@ -202,7 +206,7 @@ dotnet test
 | `Algorithms/` | Token-bucket and sliding-window math on a `FakeTimeProvider`: refill, rounding, Retry-After, clock skew, and "no window ever exceeds the limit" over randomized arrivals |
 | `Stores/RateLimitStoreContractTests` | **One spec, two stores**: in-memory and **real Redis 7** (Testcontainers), including 500 concurrent callers admitting exactly the limit |
 | `Stores/ResilientRateLimitStoreTests` | Fallback modes, cooldown, recovery, timeouts, cancellation |
-| `Resilience/` | Circuit opens and closes, per-destination isolation, timeouts → 504 |
+| `Resilience/` | Circuit opens and closes, per-destination isolation, timeouts → 504; retries only for safe methods, including resending a request over a real socket |
 | `Integration/` | Full gateway via `WebApplicationFactory` against a real backend: headers, 401/429/503, health, metrics, dashboard, SignalR hub |
 | `Integration/DistributedGatewayTests` | **3 gateway hosts + 1 Redis**: exactly 10 Free requests admitted cluster-wide (the in-memory baseline admits 30) |
 
@@ -268,6 +272,7 @@ Every setting can be overridden with environment variables (`Section__Key`). Exa
 | Plans | `RateLimiting__Plans__Pro__Limit`, `…__Window` | 10 / 100 / 1000 per minute |
 | Tenants | `RateLimiting__Tenants__0__Id`, `…__ApiKey`, `…__Plan` | 3 demo tenants |
 | Backend timeout / breaker | `BackendResilience__Timeout`, `…__FailureRatio`, `…__BreakDuration` | 10 s, 0.5, 15 s |
+| Backend retries (safe requests) | `BackendResilience__RetryAttempts`, `…__RetryBaseDelay`, `…__RetryMaxDelay` | off (0), 1 s, 8 s |
 | Dashboard / Prometheus | `Telemetry__DashboardEnabled`, `Telemetry__PrometheusEnabled` | `true` |
 | Instance name | `Telemetry__InstanceName` | machine name |
 | OTLP export | `OTEL_EXPORTER_OTLP_ENDPOINT` | off |
