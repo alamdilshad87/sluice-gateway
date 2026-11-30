@@ -14,6 +14,10 @@ with **Polly circuit breakers**, everything is measured with **OpenTelemetry**, 
 > exactly 10 requests per minute in total, not 10 per instance. The integration tests and the k6
 > load test both prove this.
 
+![Sluice live dashboard during a load test: requests per second, allowed vs rejected traffic and top tenants](docs/images/dashboard.png)
+
+<sub>The built-in dashboard during a k6 load test: one of three gateway instances, sharing limits through Redis.</sub>
+
 ---
 
 ## Features
@@ -221,10 +225,33 @@ than its plan allows cluster-wide**, or if rejections become slow. The results a
 
 ### Benchmark results
 
-<!-- Paste loadtest/results/summary.md here after a run, and note the machine it ran on. -->
+A 60-second run of the k6 script against the full Docker Compose stack: 3 gateways behind nginx,
+sharing one Redis, in front of 2 demo backends.
 
-_Not recorded yet._ Run the load test and paste `loadtest/results/summary.md` here,
-along with the hardware (CPU, RAM) and Docker resource limits it ran on.
+**Machine:** laptop with an Intel Core i7-10510U (4 cores / 8 threads) and 16 GB RAM, Windows 11,
+Docker Desktop 29.9 (8 CPUs / 7.6 GB for the Docker VM). The load generator ran on the same machine.
+
+| Tenant | Plan | Algorithm | Offered req/s | Sent | Allowed | Rejected (429) | Most a correct limiter may allow |
+|---|---|---|---:|---:|---:|---:|---|
+| acme-free | Free (10/min) | Sliding window | 5 | 301 | **10** | 291 | ≤ 11 ✅ |
+| globex-pro | Pro (100/min) | Token bucket | 10 | 601 | **199** | 402 | ≤ 201 ✅ |
+| initech-enterprise | Enterprise (1000/min) | Token bucket | 40 | 2401 | **1998** | 403 | ≤ 2001 ✅ |
+
+| Latency (ms) | median | p95 | p99 |
+|---|---:|---:|---:|
+| Allowed (gateway + Redis + backend) | 2.8 | 6.2 | 9.0 |
+| Rejected (gateway + Redis only) | 2.1 | 4.9 | 5.8 |
+
+**What this shows:** although nginx spreads every tenant's requests over three separate gateway
+processes, each tenant got exactly its plan's worth:
+- **Free:** 10 in the sliding window.
+- **Token-bucket plans:** a full bucket plus one minute of refill.
+
+Without Redis, the same setup would have let each instance admit the full limit, so 3× as much.
+Rejections are cheap because they never reach a backend.
+
+These are local numbers from a laptop, for comparison between changes, not production capacity
+figures.
 
 ## Configuration
 
