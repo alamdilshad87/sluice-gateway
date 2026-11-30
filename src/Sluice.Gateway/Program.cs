@@ -2,9 +2,14 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Sluice.Gateway.Health;
 using Sluice.Gateway.Proxy;
 using Sluice.Gateway.Resilience;
+using Sluice.Gateway.Telemetry;
 using Sluice.RateLimiting;
 using StackExchange.Redis;
 using Yarp.ReverseProxy.Forwarder;
@@ -51,6 +56,34 @@ builder.Services.AddOptions<BackendResilienceOptions>()
 builder.Services.AddSingleton<BackendResiliencePipelines>();
 builder.Services.Replace(ServiceDescriptor.Singleton<IForwarderHttpClientFactory, ResilientForwarderHttpClientFactory>());
 
+// ---- Telemetry: OpenTelemetry metrics (+ traces when OTLP is configured) ----
+var telemetry = builder.Configuration.GetSection(TelemetryOptions.SectionName).Get<TelemetryOptions>() ?? new TelemetryOptions();
+builder.Services.Configure<TelemetryOptions>(builder.Configuration.GetSection(TelemetryOptions.SectionName));
+builder.Services.AddSingleton<LiveStats>();
+builder.Services.AddSingleton<GatewayMetrics>();
+
+// The standard OTEL_EXPORTER_OTLP_ENDPOINT env var turns on OTLP export (e.g. to Grafana, Jaeger, Aspire).
+bool otlp = !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
+var otel = builder.Services.AddOpenTelemetry()
+    .ConfigureResource(r => r.AddService(
+        serviceName: builder.Configuration["OTEL_SERVICE_NAME"] ?? "sluice",
+        serviceInstanceId: telemetry.ResolvedInstanceName))
+    .WithMetrics(m =>
+    {
+        m.AddMeter(GatewayMetrics.MeterName)
+         .AddAspNetCoreInstrumentation()
+         .AddHttpClientInstrumentation();
+        if (telemetry.PrometheusEnabled) m.AddPrometheusExporter();
+    });
+if (otlp)
+{
+    otel.WithTracing(t => t
+            .AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddSource("Yarp.ReverseProxy"))
+        .UseOtlpExporter();
+}
+
 // ---- Health ----
 builder.Services.AddHealthChecks()
     .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live"])
@@ -65,7 +98,10 @@ if (app.Services.GetRequiredService<IOptions<RateLimitingOptions>>().Value.Store
 
 app.MapGet("/", () => Results.Text(
     "Sluice rate-limiting gateway. Proxied routes require an X-Api-Key header.\n" +
-    "Health: /health, /health/live", "text/plain"));
+    "Metrics: /metrics   Health: /health, /health/live", "text/plain"));
+
+if (telemetry.PrometheusEnabled)
+    app.MapPrometheusScrapingEndpoint(); // GET /metrics
 
 // /health: everything, as JSON (Healthy/Degraded = 200, Unhealthy = 503).
 app.MapHealthChecks("/health", new HealthCheckOptions { ResponseWriter = HealthResponseWriter.WriteAsync });
@@ -78,6 +114,8 @@ app.MapHealthChecks("/health/live", new HealthCheckOptions
 
 app.MapReverseProxy(proxy =>
 {
+    // Outermost: times and records every proxied request, including 401/429 answers.
+    proxy.UseMiddleware<TelemetryMiddleware>();
     // Reject over-limit traffic before spending anything on load balancing or the backend.
     proxy.UseMiddleware<RateLimitMiddleware>();
     // A custom pipeline replaces YARP's defaults, so add them back explicitly.
