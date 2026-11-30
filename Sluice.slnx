@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/DemoBackend/DemoBackend.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Sluice.RateLimiting/Sluice.RateLimiting.csproj" />
+    <Project Path="src/Sluice.Gateway/Sluice.Gateway.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Sluice.Tests/Sluice.Tests.csproj" />
+  </Folder>
+</Solution>
