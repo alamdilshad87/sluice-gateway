@@ -3,6 +3,31 @@
 **A distributed, per-tenant rate-limiting API gateway for .NET.**
 
 [![CI](https://github.com/alamdilshad87/sluice-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/alamdilshad87/sluice-gateway/actions/workflows/ci.yml)
+![.NET 10](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white)
+![YARP](https://img.shields.io/badge/YARP-reverse%20proxy-512BD4)
+![Redis](https://img.shields.io/badge/Redis-Lua%20scripts-DC382D?logo=redis&logoColor=white)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-metrics%20%26%20traces-425CC7?logo=opentelemetry&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-compose-2496ED?logo=docker&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-114%20passing-2EA44F)
+[![Live demo](https://img.shields.io/badge/live%20demo-Render-46E3B7?logo=render&logoColor=black)](https://sluice-gateway.onrender.com/dashboard)
+
+Sluice is a reverse-proxy API gateway in **.NET 10 + YARP** that enforces **per-tenant rate limits across
+many gateway instances**, using **atomic Redis Lua scripts**. It keeps working when Redis does not:
+it falls back to local limiting, or fails open or closed, as configured. Backends are protected
+with **Polly circuit breakers**, everything is measured with **OpenTelemetry**, and a built-in
+**live dashboard** streams traffic over **SignalR**.
+
+### Highlights
+
+- **One limit across a cluster:** with 3 gateways behind a round-robin load balancer, a Free tenant
+  got **exactly 10 of 301** requests in a minute, not 10 per instance. A load test and an
+  integration test both prove it.
+- **Fast:** in a local k6 load test, **p95 latency was 6.2 ms** for allowed requests (gateway,
+  Redis and backend) and **4.9 ms** for rejected ones.
+- **Survives failures:** keeps limiting when Redis goes down, fails fast for a broken backend, and
+  rides out a sleeping backend without errors.
+- **Thoroughly tested:** **114 tests**, including the Redis Lua scripts against real Redis
+  (Testcontainers), 3 gateway instances sharing one Redis, and clock-skew scenarios, all run in CI.
 
 **Live demo:** [sluice-gateway.onrender.com/dashboard](https://sluice-gateway.onrender.com/dashboard)
 (free hosting: the first load after a quiet period takes up to a minute while it wakes). Send traffic with:
@@ -11,19 +36,17 @@
 curl -i -H "X-Api-Key: free-key-123" https://sluice-gateway.onrender.com/reports/daily   # 10/min, then 429
 ```
 
-Sluice is a reverse-proxy API gateway in **.NET 10 + YARP** that enforces **per-tenant rate limits across
-many gateway instances**, using **atomic Redis Lua scripts**. It keeps working when Redis does not:
-it falls back to local limiting, or fails open or closed, as configured. Backends are protected
-with **Polly circuit breakers**, everything is measured with **OpenTelemetry**, and a built-in
-**live dashboard** streams traffic over **SignalR**.
-
-> Run three gateways behind a round-robin load balancer and a Free tenant still gets
-> exactly 10 requests per minute in total, not 10 per instance. The integration tests and the k6
-> load test both prove this.
-
 ![Sluice live dashboard during a load test: requests per second, allowed vs rejected traffic and top tenants](docs/images/dashboard.png)
 
 <sub>The built-in dashboard during a k6 load test: one of three gateway instances, sharing limits through Redis.</sub>
+
+### Contents
+
+[Features](#features) · [Tech stack](#tech-stack) · [Architecture](#architecture) · [Quick start](#quick-start) ·
+[How the rate limiting works](#how-the-rate-limiting-works) · [Resilience](#resilience) ·
+[Observability](#observability) · [Testing](#testing) · [Load test](#load-test) ·
+[Configuration](#configuration) · [Engineering challenges](#engineering-challenges) ·
+[Design decisions](#design-decisions-and-trade-offs) · [Deployment](#deployment)
 
 ---
 
@@ -42,6 +65,19 @@ with **Polly circuit breakers**, everything is measured with **OpenTelemetry**, 
 | **Metrics** | OpenTelemetry: requests by tenant/route/outcome, latency histograms per tenant, store latency → Prometheus `/metrics` or OTLP |
 | **Dashboard** | `/dashboard`: live req/s, allowed vs rejected chart, p50/p95/p99, top tenants (SignalR push every second) |
 | **Proof** | 114 tests incl. real Redis via Testcontainers and 3 gateway instances sharing it; k6 load test; GitHub Actions CI |
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Runtime | .NET 10, ASP.NET Core, C# 14 |
+| Reverse proxy | YARP (routing, load balancing, active and passive health checks) |
+| Rate-limit store | Redis 7 with Lua scripts (StackExchange.Redis); in-memory store for single instances and fallback |
+| Resilience | Polly 8 via Microsoft.Extensions.Http.Resilience (circuit breaker, timeout, retry) |
+| Observability | OpenTelemetry (metrics and traces), Prometheus exporter, OTLP; SignalR live dashboard |
+| Testing | xUnit, Testcontainers, WebApplicationFactory, FakeTimeProvider, k6 |
+| Delivery | Docker (multi-arch, chiseled non-root images), Docker Compose, nginx, GitHub Actions |
+| Hosting | Render (free tier) + Upstash Redis |
 
 ## Architecture
 
@@ -283,6 +319,41 @@ Every setting can be overridden with environment variables (`Section__Key`). Exa
 | Dashboard / Prometheus | `Telemetry__DashboardEnabled`, `Telemetry__PrometheusEnabled` | `true` |
 | Instance name | `Telemetry__InstanceName` | machine name |
 | OTLP export | `OTEL_EXPORTER_OTLP_ENDPOINT` | off |
+
+## Engineering challenges
+
+Real problems that came up while building and deploying Sluice, and how they were solved.
+
+**1. Race conditions between gateway instances.**
+A naive "read the counter, check it, write it back" lets two instances both read "9 used" and both
+admit request 10. Each algorithm therefore runs as a single Redis Lua script, which is atomic on the
+server. A test fires 500 concurrent requests at a limit of 50, and exactly 50 get through, against
+both stores.
+
+**2. Two implementations that must agree exactly.**
+The Redis store (Lua) and the in-memory store (C#) implement the same algorithms in different
+languages. A shared contract test suite runs every scenario against both, down to the exact
+`Retry-After` and `Reset` values. The Lua scripts matched the C# results on their first run.
+
+**3. Clocks that disagree.**
+Each gateway passes its own clock to Redis, so a host with a fast clock could write state "in the
+future". The token bucket ignores time going backwards instead of producing negative tokens. A
+test runs two gateways 3 seconds apart against one Redis and checks that neither over-admits.
+
+**4. A flaky circuit-breaker test that revealed real behaviour.**
+A test failed only sometimes. The cause: YARP's health probe shares the destination's circuit
+breaker, and after a break the probe sometimes used the single half-open trial slot before the
+test's own request. The gateway was right; the test's assumption was wrong. The test now waits for
+the circuit to close, and the README documents the interaction.
+
+**5. Deploying to free hosting.**
+Two issues appeared only in the cloud:
+- **TLS mix-up:** Upstash displays its URL as `redis://` together with a `--tls` flag, so pasting
+  it disabled encryption and the gateway silently ran on its in-memory fallback. Sluice now
+  accepts provider URLs directly (`rediss://`), and the deploy guide calls out the trap.
+- **Sleeping backend:** a sleeping free-tier backend answered 502 while waking, which tripped the
+  circuit breaker. Sluice now has opt-in retries for safe requests (GET/HEAD) only. A test proves
+  YARP's request can be resent over a real socket.
 
 ## Design decisions and trade-offs
 
