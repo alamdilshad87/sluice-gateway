@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sluice Live Dashboard</title>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Sluice</h1>
+      <p class="sub">Live traffic for instance <strong id="instance">…</strong>, updated every second over SignalR</p>
+    </div>
+    <div class="status">
+      <span id="store-badge" class="badge">store: …</span>
+      <span id="conn" class="badge conn-off">connecting…</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="tiles" aria-label="Key numbers">
+      <div class="tile"><span class="label">Requests / s</span><span class="value" id="rps">0</span><span class="hint" id="rps10">10 s avg 0</span></div>
+      <div class="tile"><span class="label">Allowed / s</span><span class="value ok" id="allowed">0</span><span class="hint" id="total-allowed">0 total</span></div>
+      <div class="tile"><span class="label">Rejected / s</span><span class="value bad" id="rejected">0</span><span class="hint" id="total-rejected">0 total</span></div>
+      <div class="tile"><span class="label">Latency p95</span><span class="value" id="p95">0 ms</span><span class="hint" id="p50">p50 0 ms · p99 0 ms</span></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Allowed vs rejected, last 60 s</h2>
+        <div class="legend"><span class="sw ok"></span>allowed <span class="sw bad"></span>rejected</div>
+      </div>
+      <canvas id="chart" role="img" aria-label="Requests per second over the last minute"></canvas>
+    </section>
+
+    <section class="panel">
+      <h2>Top tenants, last 60 s</h2>
+      <table>
+        <thead><tr><th>Tenant</th><th>Plan</th><th class="num">Requests</th><th class="num">Rejected</th><th class="num">Avg rps</th><th>Rejection rate</th></tr></thead>
+        <tbody id="tenants"><tr><td colspan="6" class="empty">No traffic yet. Send some requests with an X-Api-Key header.</td></tr></tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer>Uptime <span id="uptime">0s</span> · Prometheus metrics at <a href="/metrics">/metrics</a> · Health at <a href="/health">/health</a></footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>

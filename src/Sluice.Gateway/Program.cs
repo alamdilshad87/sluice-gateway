@@ -6,6 +6,7 @@ using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
+using Sluice.Gateway.Dashboard;
 using Sluice.Gateway.Health;
 using Sluice.Gateway.Proxy;
 using Sluice.Gateway.Resilience;
@@ -56,7 +57,7 @@ builder.Services.AddOptions<BackendResilienceOptions>()
 builder.Services.AddSingleton<BackendResiliencePipelines>();
 builder.Services.Replace(ServiceDescriptor.Singleton<IForwarderHttpClientFactory, ResilientForwarderHttpClientFactory>());
 
-// ---- Telemetry: OpenTelemetry metrics (+ traces when OTLP is configured) ----
+// ---- Telemetry: OpenTelemetry metrics (+ traces when OTLP is configured) and the live dashboard ----
 var telemetry = builder.Configuration.GetSection(TelemetryOptions.SectionName).Get<TelemetryOptions>() ?? new TelemetryOptions();
 builder.Services.Configure<TelemetryOptions>(builder.Configuration.GetSection(TelemetryOptions.SectionName));
 builder.Services.AddSingleton<LiveStats>();
@@ -78,10 +79,18 @@ var otel = builder.Services.AddOpenTelemetry()
 if (otlp)
 {
     otel.WithTracing(t => t
-            .AddAspNetCoreInstrumentation()
+            .AddAspNetCoreInstrumentation(o => o.Filter = ctx => !ctx.Request.Path.StartsWithSegments("/hubs"))
             .AddHttpClientInstrumentation()
             .AddSource("Yarp.ReverseProxy"))
         .UseOtlpExporter();
+}
+
+if (telemetry.DashboardEnabled)
+{
+    builder.Services.AddSignalR();
+    builder.Services.AddSingleton<DashboardConnections>();
+    builder.Services.AddSingleton<StatsSnapshotProvider>();
+    builder.Services.AddHostedService<StatsBroadcaster>();
 }
 
 // ---- Health ----
@@ -98,7 +107,14 @@ if (app.Services.GetRequiredService<IOptions<RateLimitingOptions>>().Value.Store
 
 app.MapGet("/", () => Results.Text(
     "Sluice rate-limiting gateway. Proxied routes require an X-Api-Key header.\n" +
-    "Metrics: /metrics   Health: /health, /health/live", "text/plain"));
+    "Dashboard: /dashboard   Metrics: /metrics   Health: /health, /health/live", "text/plain"));
+
+if (telemetry.DashboardEnabled)
+{
+    app.UseStaticFiles();
+    app.MapGet("/dashboard", () => Results.Redirect("/dashboard/index.html"));
+    app.MapHub<StatsHub>("/hubs/stats");
+}
 
 if (telemetry.PrometheusEnabled)
     app.MapPrometheusScrapingEndpoint(); // GET /metrics
